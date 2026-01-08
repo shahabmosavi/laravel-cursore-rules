@@ -1,0 +1,400 @@
+---
+alwaysApply: true
+---
+
+# Laravel Architecture Rules
+
+> This is the SINGLE SOURCE OF TRUTH for Laravel application architecture.
+> All AI agents MUST follow these rules when generating or modifying code.
+
+---
+
+## CORE FLOW
+
+Every write operation follows this flow:
+
+```
+HTTP Request → FormRequest → Controller → Action → Response (JsonResource)
+```
+
+- **FormRequest**: Validates input, authorizes request
+- **Controller**: Orchestrates (connects HTTP to Action)
+- **Action**: Executes business logic
+- **JsonResource**: Shapes response
+
+---
+
+## 1. CONTROLLERS
+
+### Identity
+
+Controllers are **ADAPTERS**. They orchestrate — they do NOT execute.
+
+```
+HTTP → Action → Response
+```
+
+### Rules
+
+| MUST | MUST NOT |
+|------|----------|
+| Extend base controller with `successResponse()` | Contain business logic |
+| Type-hint FormRequest for input | Call models/repositories directly |
+| Call exactly ONE Action (for writes) | Use try/catch |
+| Return `$this->successResponse(JsonResource)` | Manage transactions |
+| Be versioned (`Api\V1\...`) | Return raw arrays/models |
+| Use constructor/method injection | Use `app()`, `resolve()` |
+
+### Controller Template
+
+```php
+namespace App\Http\Controllers\Api\V1;
+
+class OrderController extends Controller
+{
+    public function store(StoreOrderRequest $request, CreateOrder $action)
+    {
+        $order = $action->execute(
+            CreateOrderData::fromRequest($request)
+        );
+
+        return $this->successResponse(
+            new OrderResource($order),
+            201
+        );
+    }
+}
+```
+
+### Read-Only Exception
+
+Controllers MAY call multiple Actions ONLY IF:
+- ALL Actions are read-only
+- NO state is mutated
+- NO side-effects occur
+
+---
+
+## 2. ACTIONS (Use Cases)
+
+### Identity
+
+Actions are the **single source of truth** for business behavior.
+One Action = One business intent.
+
+### Rules
+
+| MUST | MUST NOT |
+|------|----------|
+| Represent ONE business intent | Store mutable state |
+| Be named as verb phrase (`CreateOrder`, `ChargeWallet`) | Use try/catch |
+| Expose single public method (`execute()` or `__invoke()`) | Return null/false on failure |
+| Own database transactions | Be called by Services |
+| Throw domain exceptions on failure | Have multiple public entry points |
+| Be stateless (constructor injection only) | |
+
+### Action Template
+
+```php
+namespace App\Actions\Order;
+
+class CreateOrder
+{
+    public function __construct(
+        private readonly InventoryService $inventory,
+        private readonly WalletService $wallet,
+    ) {}
+
+    /**
+     * Create a new order and charge the user's wallet.
+     *
+     * @throws InsufficientBalanceException
+     * @throws OutOfStockException
+     */
+    public function execute(CreateOrderData $data): Order
+    {
+        return DB::transaction(function () use ($data) {
+            $this->inventory->reserve($data->items);
+            $this->wallet->charge($data->userId, $data->total);
+
+            return Order::create([...]);
+        });
+    }
+}
+```
+
+### Services vs Actions
+
+| Actions | Services |
+|---------|----------|
+| Orchestrate workflows | Provide capabilities |
+| Own transactions | NEVER own transactions |
+| Represent use cases | Are reusable utilities |
+| MAY call Services | MUST NOT call Actions |
+
+---
+
+## 3. FORM REQUESTS
+
+### Identity
+
+FormRequests are **gatekeepers**. They validate and authorize BEFORE the controller runs.
+
+### Rules
+
+| MUST | MUST NOT |
+|------|----------|
+| Exist for ALL write endpoints | Be generic/shared across unrelated endpoints |
+| Handle ALL validation via `rules()` | Call services or write to DB |
+| Handle authorization via `authorize()` | Dispatch jobs |
+| Be type-hinted in controller | |
+
+### Accessing Data
+
+```php
+// ✅ ONLY allowed way
+$data = $request->validated();
+
+// ❌ FORBIDDEN
+$request->all();
+$request->input('field');
+$request->get('field');
+```
+
+### Complex Validation
+
+For validation requiring DB state, use:
+- Custom Rule objects
+- `after()` validator hooks
+
+NOT controllers.
+
+---
+
+## 4. DTOs (Data Transfer Objects)
+
+### When REQUIRED
+
+DTOs are MANDATORY when:
+1. **More than 2 parameters** are passed to a method
+2. **Data comes from external sources** (APIs, webhooks, queues)
+3. **Data crosses layer boundaries** (Controller → Action, Action → Service)
+
+### Rules
+
+| MUST | MUST NOT |
+|------|----------|
+| Be immutable (readonly properties) | Contain business logic |
+| Be explicitly named (`CreateOrderData`) | Perform validation |
+| Define all properties via constructor | Access database |
+| | Have setters |
+
+### DTO Template
+
+```php
+namespace App\DTOs\Order;
+
+/**
+ * Data for creating a new order.
+ * Source: StoreOrderRequest
+ */
+readonly class CreateOrderData
+{
+    public function __construct(
+        public int $userId,
+        public array $items,
+        public Money $total,
+    ) {}
+
+    public static function fromRequest(StoreOrderRequest $request): self
+    {
+        $validated = $request->validated();
+
+        return new self(
+            userId: $validated['user_id'],
+            items: $validated['items'],
+            total: Money::fromCents($validated['total_cents']),
+        );
+    }
+}
+```
+
+### When OPTIONAL
+
+DTOs are optional when:
+- Passing 1-2 primitive values
+- Passing domain objects (Entities, Value Objects)
+
+---
+
+## 5. JSON RESOURCES
+
+### Identity
+
+JsonResources are the **ONLY allowed response layer**. Responses are contracts.
+
+### Rules
+
+| MUST | MUST NOT |
+|------|----------|
+| Be used for ALL responses (models, collections, paginated) | Return raw arrays/models |
+| Be version-specific (`V1\OrderResource`) | Transform data in controllers |
+| Wrap nested relations in their own Resources | Share resources across versions |
+| Use `whenLoaded()` for relations | |
+
+### Resource Template
+
+```php
+namespace App\Http\Resources\Api\V1;
+
+class OrderResource extends JsonResource
+{
+    public function toArray($request): array
+    {
+        return [
+            'id' => $this->id,
+            'status' => $this->status,
+            'total' => $this->total,
+            'user' => new UserResource($this->whenLoaded('user')),
+            'items' => OrderItemResource::collection($this->whenLoaded('items')),
+            'created_at' => $this->created_at->toIso8601String(),
+        ];
+    }
+}
+```
+
+### Pagination
+
+Paginated responses MUST use dedicated resources with this structure:
+
+```json
+{
+  "data": [...],
+  "meta": {
+    "current_page": 1,
+    "per_page": 15,
+    "total": 100,
+    "last_page": 7
+  }
+}
+```
+
+---
+
+## 6. FOLDER STRUCTURE
+
+### Core Principle
+
+Laravel's default structure MUST be preserved.
+Domains are **organizational**, not architectural.
+
+### When to Create Domain Folders
+
+Domain grouping is REQUIRED when a domain has MORE THAN TWO of:
+- Actions, Controllers, DTOs, Resources, or Exceptions
+
+### Structure
+
+```
+app/
+├── Actions/
+│   ├── Order/
+│   │   ├── CreateOrder.php
+│   │   └── CancelOrder.php
+│   └── Wallet/
+│       └── ChargeWallet.php
+│
+├── DTOs/
+│   ├── Order/
+│   │   └── CreateOrderData.php
+│   └── Wallet/
+│       └── ChargeWalletData.php
+│
+├── Exceptions/
+│   ├── Order/
+│   │   └── InvalidOrderStateException.php
+│   └── Wallet/
+│       └── InsufficientBalanceException.php
+│
+├── Http/
+│   ├── Controllers/
+│   │   └── Api/
+│   │       └── V1/
+│   │           ├── Order/
+│   │           │   └── OrderController.php
+│   │           └── Wallet/
+│   │               └── WalletController.php
+│   ├── Requests/
+│   │   └── Api/
+│   │       └── V1/
+│   │           └── Order/
+│   │               └── StoreOrderRequest.php
+│   └── Resources/
+│       └── Api/
+│           └── V1/
+│               └── Order/
+│                   └── OrderResource.php
+```
+
+### Domain Mirroring
+
+Domain names MUST be consistent across all layers:
+- `Actions/Wallet/` ↔ `DTOs/Wallet/` ↔ `Exceptions/Wallet/` ↔ `Controllers/.../Wallet/`
+
+### Forbidden
+
+- Top-level `Domains/`, `Core/`, `Modules/` folders
+- Deep nesting beyond 2 levels
+- Technical concepts as domains (`Utils`, `Helpers`, `Common`)
+
+---
+
+## 7. DEPENDENCY INJECTION
+
+### Core Principle
+
+Depend on abstractions **only at boundaries**.
+Use concrete classes by default.
+
+### Rules
+
+| Layer | Rule |
+|-------|------|
+| Application (Controllers, Actions, Jobs) | MAY depend on concrete classes |
+| Domain (Business logic) | MUST use interfaces for external systems |
+| Infrastructure (Implementations) | MUST implement domain interfaces |
+
+### When to Create Interfaces
+
+Create an interface ONLY IF at least one is true:
+- Multiple implementations expected
+- Dependency is external/unstable (APIs, payment gateways)
+- Code is domain-critical or shared
+
+**Never create interfaces "just in case" or solely for testing.**
+
+---
+
+## GOLDEN RULE
+
+If AI-generated code:
+- Has business logic outside an Action
+- Has a controller that doesn't use FormRequest
+- Has a controller that doesn't return JsonResource via `successResponse()`
+- Passes arrays between layers instead of DTOs
+- Is not versioned
+
+**THAT CODE IS INVALID.**
+
+---
+
+## QUICK REFERENCE
+
+```
+FormRequest  → Validates & Authorizes
+Controller   → Orchestrates (HTTP → Action → Response)
+Action       → Business logic + Transactions
+DTO          → Carries data between layers
+JsonResource → Shapes API response
+Service      → Reusable capabilities (NO orchestration)
+```

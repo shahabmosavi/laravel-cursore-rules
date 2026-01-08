@@ -1,0 +1,178 @@
+---
+alwaysApply: true
+---
+
+# Software Design Principles
+
+> Quick reference for SOLID principles. Detailed enforcement is in core rules.
+
+---
+
+## Single Responsibility Principle (SRP)
+
+**One class = One reason to change**
+
+### Quick Check
+
+Before adding code to a class, ask:
+1. Does this serve the same responsibility?
+2. Would a different actor request this change?
+3. Does this introduce a second reason to change?
+
+If YES to #2 or #3 → create a new class.
+
+### Red Flags
+
+- Class name contains "And"
+- Class handles create + validate + persist + notify
+- Multiple unrelated dependencies
+- Methods that "don't fit"
+
+### How This Applies
+
+| Component | Single Responsibility |
+|-----------|----------------------|
+| Controller | HTTP orchestration |
+| Action | One business use case |
+| Service | One capability |
+| DTO | Carry data |
+| FormRequest | Validate + Authorize |
+| JsonResource | Shape response |
+
+---
+
+## Dependency Inversion Principle (DIP)
+
+**Depend on abstractions only at boundaries**
+
+### Default: Concrete Classes
+
+```php
+// ✅ Default — Use concrete classes
+class CreateOrder
+{
+    public function __construct(
+        private readonly InventoryService $inventory,
+        private readonly WalletService $wallet,
+    ) {}
+}
+```
+
+### Boundary: Use Interfaces
+
+```php
+// ✅ At boundaries — External systems
+class ProcessPayment
+{
+    public function __construct(
+        private readonly PaymentGateway $gateway,  // Interface
+    ) {}
+}
+```
+
+### When to Create an Interface
+
+Create ONLY IF at least one is true:
+- ✅ Multiple implementations expected
+- ✅ External system (API, payment gateway, email)
+- ✅ Dependency is unstable/volatile
+- ✅ Code is shared/packaged
+
+**NEVER create interfaces:**
+- ❌ "Just in case"
+- ❌ For testing alone (mock concrete classes)
+- ❌ With single implementation and no variation
+
+### Interface Ownership
+
+Interfaces MUST:
+- Live in Domain layer
+- Describe behavior, not implementation
+- Be implemented by Infrastructure
+
+```
+Domain/Payments/PaymentGateway.php      (interface)
+Infrastructure/Payments/StripeGateway.php (implementation)
+```
+
+---
+
+## Open/Closed Principle (OCP)
+
+**Open for extension, closed for modification**
+
+Use polymorphism and composition over conditionals:
+
+```php
+// ❌ Violates OCP — Modify to extend
+if ($type === 'credit') {
+    // credit logic
+} elseif ($type === 'debit') {
+    // debit logic
+}
+
+// ✅ Follows OCP — Extend without modifying
+interface PaymentMethod {
+    public function process(Money $amount): Transaction;
+}
+
+class CreditPayment implements PaymentMethod { }
+class DebitPayment implements PaymentMethod { }
+```
+
+---
+
+## Liskov Substitution Principle (LSP)
+
+**Subtypes must be substitutable for their base types**
+
+If code works with a base class/interface, it must work with any implementation.
+
+```php
+// All PaymentGateway implementations must behave consistently
+interface PaymentGateway {
+    /** @throws PaymentFailedException */
+    public function charge(Money $amount): Transaction;
+}
+
+// StripeGateway, PayPalGateway, etc. must all:
+// - Accept same inputs
+// - Return same type
+// - Throw same exceptions
+```
+
+---
+
+## Interface Segregation Principle (ISP)
+
+**Clients should not depend on interfaces they don't use**
+
+```php
+// ❌ Fat interface
+interface UserRepository {
+    public function find(int $id): User;
+    public function create(array $data): User;
+    public function generateReport(): Report;  // Not all clients need this
+}
+
+// ✅ Segregated
+interface UserReader {
+    public function find(int $id): User;
+}
+
+interface UserWriter {
+    public function create(array $data): User;
+}
+```
+
+---
+
+## ONE-LINE SUMMARIES
+
+| Principle | Rule |
+|-----------|------|
+| **SRP** | One class, one reason to change |
+| **OCP** | Extend via polymorphism, not modification |
+| **LSP** | Implementations must be substitutable |
+| **ISP** | Small, focused interfaces |
+| **DIP** | Concrete by default, interfaces at boundaries |

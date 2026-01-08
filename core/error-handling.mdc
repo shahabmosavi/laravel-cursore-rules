@@ -1,0 +1,327 @@
+---
+alwaysApply: true
+---
+
+# Error Handling Rules
+
+> This is the SINGLE SOURCE OF TRUTH for error handling in Laravel.
+> Combines Happy Path pattern + Exception handling + API error responses.
+
+---
+
+## CORE PRINCIPLES
+
+1. Application code follows the **Happy Path** — assume success
+2. Failures are expressed **ONLY via Exceptions**
+3. Error responses are shaped in **ONE place only** (`Handler.php`)
+4. Errors are part of the **public API contract**
+
+---
+
+## 1. HAPPY PATH PATTERN
+
+### Write Code Assuming Success
+
+```php
+// ✅ Happy Path — straight-line execution
+public function execute(ChargeWalletData $data): Transaction
+{
+    $wallet = Wallet::where('user_id', $data->userId)
+        ->lockForUpdate()
+        ->firstOrFail();
+
+    if ($wallet->balance < $data->amount) {
+        throw new InsufficientBalanceException($wallet, $data->amount);
+    }
+
+    $wallet->decrement('balance', $data->amount);
+
+    return Transaction::create([...]);
+}
+
+// ❌ Defensive/Error-flag pattern — FORBIDDEN
+public function execute(ChargeWalletData $data): ?Transaction
+{
+    try {
+        $wallet = Wallet::find($data->userId);
+        if (!$wallet) return null;
+        if ($wallet->balance < $data->amount) return null;
+        // ...
+    } catch (\Exception $e) {
+        return null;
+    }
+}
+```
+
+### Rules
+
+| MUST | MUST NOT |
+|------|----------|
+| Execute intended flow directly | Use try/catch in application code |
+| Throw exceptions on failure | Return null/false on failure |
+| Let exceptions bubble up | Use error flags |
+| | Recover from errors locally |
+
+---
+
+## 2. WHERE TRY/CATCH IS ALLOWED
+
+try/catch is **FORBIDDEN** in:
+- Controllers
+- Actions
+- Services
+- Jobs
+- Domain logic
+
+try/catch is **ALLOWED ONLY** in:
+- `app/Exceptions/Handler.php` (global handler)
+- Infrastructure boundaries (HTTP client wrappers)
+- Queue failure handlers
+
+---
+
+## 3. EXCEPTION DESIGN
+
+### Custom Exceptions are REQUIRED
+
+Generic exceptions are **FORBIDDEN** for domain failures.
+
+```php
+// ❌ FORBIDDEN
+throw new \Exception('Something went wrong');
+throw new \RuntimeException('Balance too low');
+
+// ✅ REQUIRED — Domain exceptions
+throw new InsufficientBalanceException($wallet, $requestedAmount);
+throw new InvalidOrderStateException($order, $attemptedTransition);
+throw new QuotaExceededException($user, $limit);
+```
+
+### Exception Template
+
+```php
+namespace App\Exceptions\Wallet;
+
+/**
+ * Thrown when a wallet charge exceeds available balance.
+ */
+class InsufficientBalanceException extends DomainException
+{
+    public function __construct(
+        public readonly Wallet $wallet,
+        public readonly int $requestedAmount,
+    ) {
+        parent::__construct(
+            "Insufficient balance. Available: {$wallet->balance}, Requested: {$requestedAmount}"
+        );
+    }
+
+    public function getErrorCode(): string
+    {
+        return 'INSUFFICIENT_BALANCE';
+    }
+
+    public function getHttpStatusCode(): int
+    {
+        return 400;
+    }
+}
+```
+
+### Exceptions MUST Carry Context
+
+Include relevant identifiers and values:
+- `user_id`, `order_id`, `wallet_id`
+- Current values (`balance`, `limit`)
+- Requested values (`amount`, `quantity`)
+
+---
+
+## 4. CENTRALIZED ERROR HANDLING
+
+### ALL Error Responses Come From Handler.php
+
+```php
+// app/Exceptions/Handler.php
+
+public function render($request, Throwable $e)
+{
+    if ($request->expectsJson()) {
+        return $this->renderApiException($e);
+    }
+
+    return parent::render($request, $e);
+}
+
+private function renderApiException(Throwable $e): JsonResponse
+{
+    return response()->json([
+        'success' => false,
+        'error' => [
+            'code' => $this->getErrorCode($e),
+            'message' => $this->getMessage($e),
+            'details' => $this->getDetails($e),
+        ],
+    ], $this->getHttpStatus($e));
+}
+```
+
+### FORBIDDEN Patterns
+
+```php
+// ❌ Error responses in controllers
+public function store(Request $request)
+{
+    try {
+        $action->execute(...);
+    } catch (InsufficientBalanceException $e) {
+        return response()->json(['error' => $e->getMessage()], 400); // FORBIDDEN
+    }
+}
+
+// ❌ Error responses in Actions
+if ($wallet->balance < $amount) {
+    return ['error' => 'Insufficient balance']; // FORBIDDEN
+}
+
+// ❌ Using abort() in business logic
+abort(400, 'Invalid state'); // FORBIDDEN
+```
+
+---
+
+## 5. STANDARD ERROR RESPONSE ENVELOPE
+
+ALL API errors MUST follow this structure:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "INSUFFICIENT_BALANCE",
+    "message": "Insufficient balance to complete transaction",
+    "details": {
+      "available": 500,
+      "requested": 1000,
+      "wallet_id": 123
+    }
+  }
+}
+```
+
+### Fields
+
+| Field | Description | Required |
+|-------|-------------|----------|
+| `success` | Always `false` for errors | ✅ |
+| `error.code` | Machine-readable, SCREAMING_SNAKE_CASE | ✅ |
+| `error.message` | Human-readable message | ✅ |
+| `error.details` | Additional context (nullable) | Optional |
+
+---
+
+## 6. ERROR CODES
+
+### Rules
+
+- MUST be stable (never change once published)
+- MUST be uppercase SCREAMING_SNAKE_CASE
+- MUST represent business meaning
+
+### Standard Codes
+
+| Code | HTTP | When |
+|------|------|------|
+| `VALIDATION_FAILED` | 422 | Input validation errors |
+| `UNAUTHORIZED` | 401 | Authentication required |
+| `FORBIDDEN` | 403 | Authorization failed |
+| `NOT_FOUND` | 404 | Resource doesn't exist |
+| `INVALID_STATE` | 409 | State transition not allowed |
+| `INSUFFICIENT_BALANCE` | 400 | Wallet/credit shortage |
+| `QUOTA_EXCEEDED` | 400 | Usage limit reached |
+| `INTERNAL_ERROR` | 500 | Unexpected server error |
+
+---
+
+## 7. HTTP STATUS CODE MAPPING
+
+| Status | Meaning | When to Use |
+|--------|---------|-------------|
+| 400 | Bad Request | Domain rule violation |
+| 401 | Unauthorized | Authentication failure |
+| 403 | Forbidden | Authorization failure |
+| 404 | Not Found | Resource doesn't exist |
+| 409 | Conflict | Invalid state transition |
+| 422 | Unprocessable Entity | Validation errors |
+| 500 | Internal Server Error | Unexpected errors |
+
+**FORBIDDEN**: Always returning 400 or 500 for all errors.
+
+---
+
+## 8. VALIDATION ERROR FORMAT
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "Validation failed",
+    "details": {
+      "email": ["The email field is required."],
+      "amount": ["The amount must be at least 1."]
+    }
+  }
+}
+```
+
+**FORBIDDEN**: Raw Laravel validation output.
+
+---
+
+## 9. INTERNAL ERROR SAFETY
+
+500-level errors MUST:
+- Hide stack traces
+- Hide SQL messages
+- Hide internal exception messages
+
+Return ONLY:
+- Generic message ("An unexpected error occurred")
+- Request/correlation ID (optional, for debugging)
+
+---
+
+## 10. LOGGING
+
+All exceptions MUST be logged with:
+- Exception class name
+- Error code
+- Request ID / correlation ID
+- Safe context data
+
+Logging MUST NOT affect response shape.
+
+---
+
+## GOLDEN RULE
+
+If AI-generated code:
+- Uses try/catch in application logic
+- Returns error responses from controllers/actions
+- Uses generic exceptions for domain failures
+- Doesn't use the standard error envelope
+- Handles errors outside the global handler
+
+**THAT CODE IS INVALID.**
+
+---
+
+## QUICK REFERENCE
+
+```
+Happy Path    → Assume success, throw on failure
+Exceptions    → Custom, domain-specific, with context
+Handler.php   → ONLY place that shapes error responses
+Error Codes   → Stable, uppercase, business-meaningful
+```

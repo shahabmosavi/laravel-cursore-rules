@@ -1,0 +1,182 @@
+---
+globs:
+  - routes/**
+  - routes/*.php
+---
+
+# API Route Organization Rules
+
+> Applied when working with route files.
+
+---
+
+## CORE PRINCIPLES
+
+1. APIs MUST be versioned
+2. Repeated prefixes MUST be grouped
+3. Each domain MUST have its own route file
+4. `api.php` is for imports only
+
+---
+
+## 1. VERSIONING (MANDATORY)
+
+Every API route MUST live under a version prefix.
+
+```php
+// ✅ Correct
+Route::prefix('v1')->group(function () {
+    require __DIR__.'/api/v1/orders.php';
+    require __DIR__.'/api/v1/wallets.php';
+});
+
+// ❌ FORBIDDEN — Unversioned routes
+Route::post('/orders', [OrderController::class, 'store']);
+Route::get('/users/{id}', [UserController::class, 'show']);
+```
+
+---
+
+## 2. PREFIX GROUPING
+
+If a route prefix appears more than once, it MUST be grouped.
+
+```php
+// ✅ Correct — Grouped
+Route::prefix('users')->group(function () {
+    Route::get('/', [UserController::class, 'index']);
+    Route::get('/{user}', [UserController::class, 'show']);
+    Route::post('/', [UserController::class, 'store']);
+});
+
+// ❌ FORBIDDEN — Repeated prefixes
+Route::get('/users', [UserController::class, 'index']);
+Route::get('/users/{user}', [UserController::class, 'show']);
+Route::post('/users', [UserController::class, 'store']);
+```
+
+### Nested Resources
+
+```php
+Route::prefix('users/{user}')->group(function () {
+    Route::get('/orders', [UserOrderController::class, 'index']);
+    Route::get('/wallet', [UserWalletController::class, 'show']);
+});
+```
+
+---
+
+## 3. FILE MODULARIZATION
+
+### Structure
+
+```
+routes/
+├── api.php                    # Imports only
+└── api/
+    └── v1/
+        ├── users.php
+        ├── orders.php
+        ├── wallets.php
+        └── auth.php
+```
+
+### api.php (Import Only)
+
+```php
+// routes/api.php
+
+Route::prefix('v1')->middleware(['api'])->group(function () {
+    require __DIR__.'/api/v1/auth.php';
+    require __DIR__.'/api/v1/users.php';
+    require __DIR__.'/api/v1/orders.php';
+    require __DIR__.'/api/v1/wallets.php';
+});
+
+Route::prefix('v2')->middleware(['api'])->group(function () {
+    require __DIR__.'/api/v2/users.php';
+    // ...
+});
+```
+
+### Domain Route File Example
+
+```php
+// routes/api/v1/orders.php
+
+use App\Http\Controllers\Api\V1\Order\OrderController;
+
+Route::prefix('orders')->name('api.v1.orders.')->group(function () {
+    Route::get('/', [OrderController::class, 'index'])->name('index');
+    Route::post('/', [OrderController::class, 'store'])->name('store');
+    Route::get('/{order}', [OrderController::class, 'show'])->name('show');
+    Route::put('/{order}', [OrderController::class, 'update'])->name('update');
+    Route::delete('/{order}', [OrderController::class, 'destroy'])->name('destroy');
+});
+```
+
+---
+
+## 4. MIDDLEWARE
+
+Apply middleware at the highest valid group level.
+
+```php
+// ✅ Correct — Group level
+Route::prefix('orders')->middleware(['auth:sanctum'])->group(function () {
+    Route::get('/', [OrderController::class, 'index']);
+    Route::post('/', [OrderController::class, 'store']);
+});
+
+// ❌ Avoid — Per-route (unless necessary)
+Route::get('/orders', [OrderController::class, 'index'])->middleware('auth:sanctum');
+Route::post('/orders', [OrderController::class, 'store'])->middleware('auth:sanctum');
+```
+
+---
+
+## 5. ROUTE NAMING
+
+Route names MUST include:
+- API version
+- Domain prefix
+
+```php
+// Pattern: api.{version}.{domain}.{action}
+api.v1.orders.index
+api.v1.orders.store
+api.v1.users.show
+api.v1.users.orders.index  // Nested
+```
+
+---
+
+## 6. HTTP VERBS
+
+| Verb | Action | Example |
+|------|--------|---------|
+| GET | Read | `GET /orders` |
+| POST | Create | `POST /orders` |
+| PUT/PATCH | Update | `PUT /orders/{id}` |
+| DELETE | Delete | `DELETE /orders/{id}` |
+
+---
+
+## FORBIDDEN PATTERNS
+
+- ❌ Unversioned API routes
+- ❌ Repeated prefixes without grouping
+- ❌ All routes in one massive `api.php`
+- ❌ Business logic in route closures
+- ❌ Version prefix defined in every file
+
+---
+
+## GOLDEN RULE
+
+If AI-generated routes:
+- Are not versioned
+- Have repeated prefixes without grouping
+- Are not modularized per domain
+
+**THAT CODE IS INVALID.**

@@ -1,0 +1,209 @@
+---
+globs:
+  - app/Http/Controllers/**
+---
+
+# Swagger / OpenAPI Documentation Rules
+
+> Applied when working with API controllers.
+
+---
+
+## CORE PRINCIPLE
+
+Every API endpoint MUST be documented using Swagger/OpenAPI.
+Documentation lives WITH the code, not separate from it.
+
+---
+
+## 1. DOCUMENTATION IS MANDATORY
+
+Every controller action MUST have:
+- HTTP method
+- Full route path (with version)
+- Summary / description
+- Request body schema
+- Response schema
+- Error responses
+
+**FORBIDDEN**: Undocumented endpoints, "docs later".
+
+---
+
+## 2. DOCUMENTATION PLACEMENT
+
+Swagger annotations/attributes MUST be placed on controller methods.
+
+```php
+namespace App\Http\Controllers\Api\V1\Order;
+
+use OpenApi\Attributes as OA;
+
+class OrderController extends Controller
+{
+    #[OA\Post(
+        path: '/api/v1/orders',
+        summary: 'Create a new order',
+        description: 'Creates an order and charges the user wallet',
+        tags: ['Orders'],
+        security: [['sanctum' => []]],
+    )]
+    #[OA\RequestBody(
+        required: true,
+        content: new OA\JsonContent(ref: '#/components/schemas/StoreOrderRequest')
+    )]
+    #[OA\Response(
+        response: 201,
+        description: 'Order created successfully',
+        content: new OA\JsonContent(
+            properties: [
+                new OA\Property(property: 'success', type: 'boolean', example: true),
+                new OA\Property(property: 'data', ref: '#/components/schemas/OrderResource'),
+            ]
+        )
+    )]
+    #[OA\Response(response: 422, description: 'Validation failed')]
+    #[OA\Response(response: 400, description: 'Insufficient balance')]
+    #[OA\Response(response: 401, description: 'Unauthenticated')]
+    public function store(StoreOrderRequest $request, CreateOrder $action)
+    {
+        // ...
+    }
+}
+```
+
+---
+
+## 3. VERSION AWARENESS
+
+Swagger definitions MUST reflect API versioning.
+
+| Version | Swagger Path |
+|---------|--------------|
+| V1 controllers | `/api/v1/...` paths |
+| V2 controllers | `/api/v2/...` paths |
+
+**FORBIDDEN**: One Swagger spec for multiple versions.
+
+---
+
+## 4. SCHEMA SOURCES
+
+Swagger schemas MUST match code reality:
+
+| Schema | Source |
+|--------|--------|
+| Request body | FormRequest `rules()` |
+| Response body | JsonResource `toArray()` |
+| Error response | Standard error envelope |
+
+**FORBIDDEN**: Docs that lie, fields that don't exist in code.
+
+---
+
+## 5. REQUIRED RESPONSES
+
+Every endpoint MUST document at minimum:
+
+| Status | When |
+|--------|------|
+| 200/201 | Success |
+| 400 | Domain rule violation |
+| 401 | Unauthenticated |
+| 403 | Unauthorized |
+| 422 | Validation errors |
+| 500 | Server error |
+
+---
+
+## 6. SCHEMA DEFINITIONS
+
+### FormRequest Schema
+
+```php
+// App/Http/Requests/Api/V1/Order/StoreOrderRequest.php
+
+#[OA\Schema(
+    schema: 'StoreOrderRequest',
+    required: ['items', 'shipping_address_id'],
+    properties: [
+        new OA\Property(property: 'items', type: 'array', items: new OA\Items(
+            properties: [
+                new OA\Property(property: 'product_id', type: 'integer'),
+                new OA\Property(property: 'quantity', type: 'integer'),
+            ]
+        )),
+        new OA\Property(property: 'shipping_address_id', type: 'integer'),
+        new OA\Property(property: 'notes', type: 'string', nullable: true),
+    ]
+)]
+class StoreOrderRequest extends FormRequest
+{
+    // ...
+}
+```
+
+### JsonResource Schema
+
+```php
+// App/Http/Resources/Api/V1/OrderResource.php
+
+#[OA\Schema(
+    schema: 'OrderResource',
+    properties: [
+        new OA\Property(property: 'id', type: 'integer'),
+        new OA\Property(property: 'status', type: 'string', enum: ['pending', 'processing', 'shipped', 'delivered']),
+        new OA\Property(property: 'total', type: 'integer', description: 'Total in cents'),
+        new OA\Property(property: 'created_at', type: 'string', format: 'date-time'),
+    ]
+)]
+class OrderResource extends JsonResource
+{
+    // ...
+}
+```
+
+---
+
+## 7. ERROR RESPONSE SCHEMA
+
+Use the standard error envelope:
+
+```php
+#[OA\Schema(
+    schema: 'ErrorResponse',
+    properties: [
+        new OA\Property(property: 'success', type: 'boolean', example: false),
+        new OA\Property(
+            property: 'error',
+            properties: [
+                new OA\Property(property: 'code', type: 'string', example: 'VALIDATION_FAILED'),
+                new OA\Property(property: 'message', type: 'string'),
+                new OA\Property(property: 'details', type: 'object', nullable: true),
+            ],
+            type: 'object'
+        ),
+    ]
+)]
+```
+
+---
+
+## FORBIDDEN PATTERNS
+
+- ❌ Undocumented endpoints
+- ❌ Centralized docs disconnected from controllers
+- ❌ Shared docs across API versions
+- ❌ Schemas that don't match actual code
+- ❌ Missing error response documentation
+
+---
+
+## GOLDEN RULE
+
+If AI-generated controller code:
+- Doesn't include Swagger annotations
+- Has schemas that don't match FormRequest/JsonResource
+- Mixes version paths incorrectly
+
+**THAT CODE IS INVALID.**

@@ -1,0 +1,248 @@
+---
+globs:
+  - app/**/*.php
+  - "!app/Http/Middleware/**"
+  - "!app/Providers/**"
+---
+
+# PHPDoc Documentation Rules
+
+> Applied when working with PHP classes.
+
+---
+
+## CORE PRINCIPLE
+
+PHPDoc documents **INTENT** and **CONTRACTS**, not syntax.
+Over-documentation is as bad as under-documentation.
+
+---
+
+## 1. WHERE PHPDOC IS REQUIRED
+
+| Location | Required? |
+|----------|-----------|
+| Class-level (Controllers, Actions, DTOs, Services, Exceptions, Resources) | ✅ Yes |
+| Public methods | ✅ Yes |
+| Boundary methods (cross-layer, external systems, state changes) | ✅ Yes |
+| Private/protected methods | Optional |
+| Trivial getters/setters | ❌ No |
+
+---
+
+## 2. CLASS-LEVEL PHPDOC
+
+Every non-trivial class MUST have PHPDoc explaining:
+- Purpose of the class
+- Business intent (if applicable)
+- Role in architecture
+
+```php
+/**
+ * Creates a new order and processes payment.
+ *
+ * This Action handles the complete order creation flow:
+ * reserves inventory, charges wallet, and creates the order record.
+ */
+class CreateOrder
+{
+    // ...
+}
+```
+
+---
+
+## 3. METHOD PHPDOC
+
+### What to Include
+
+```php
+/**
+ * Charge the user's wallet for a purchase.
+ *
+ * Deducts the specified amount from the user's wallet balance
+ * and records the transaction.
+ *
+ * @param ChargeWalletData $data Charge details including user and amount
+ *
+ * @return Transaction The recorded transaction
+ *
+ * @throws InsufficientBalanceException When wallet balance is too low
+ * @throws WalletNotFoundException When user has no wallet
+ */
+public function execute(ChargeWalletData $data): Transaction
+```
+
+### What NOT to Include
+
+```php
+// ❌ FORBIDDEN — Restating obvious information
+/**
+ * Execute the action.
+ *
+ * @param ChargeWalletData $data The data
+ * @return Transaction Returns transaction
+ */
+public function execute(ChargeWalletData $data): Transaction
+```
+
+---
+
+## 4. @param RULES
+
+@param is REQUIRED if the parameter is NOT self-explanatory.
+MUST describe meaning, not type repetition.
+
+```php
+// ❌ Useless — Type repetition
+@param int $amount
+
+// ✅ Useful — Semantic meaning
+@param int $amount Amount to charge in smallest currency unit (cents)
+
+// ✅ Also acceptable — When type is clear from signature
+// Just omit @param for self-explanatory typed parameters
+public function execute(User $user, Money $amount): Transaction
+```
+
+---
+
+## 5. @return RULES
+
+@return is REQUIRED if return value meaning is non-obvious.
+
+```php
+// ❌ Useless
+@return Order
+
+// ✅ Useful
+@return Order The newly created order with items loaded
+
+// ✅ For complex returns
+@return array{success: bool, order: Order, transaction: Transaction}
+```
+
+---
+
+## 6. @throws RULES (STRICT)
+
+ALL domain and application exceptions MUST be documented.
+
+```php
+/**
+ * @throws InsufficientBalanceException When balance < requested amount
+ * @throws WalletLockedException When wallet is frozen
+ * @throws InvalidAmountException When amount <= 0
+ */
+public function charge(ChargeWalletData $data): Transaction
+
+// ❌ FORBIDDEN
+@throws \Exception  // Too generic
+// or no @throws when exceptions can be thrown
+```
+
+---
+
+## 7. COMPONENT-SPECIFIC RULES
+
+### Actions
+
+```php
+/**
+ * Cancel an existing order and refund the payment.
+ *
+ * Reverses inventory reservations, credits the wallet,
+ * and updates order status to cancelled.
+ *
+ * @throws OrderAlreadyCancelledException
+ * @throws OrderAlreadyShippedException
+ */
+class CancelOrder
+```
+
+### DTOs
+
+```php
+/**
+ * Data for creating a new order.
+ *
+ * Source: StoreOrderRequest
+ *
+ * @property-read int $userId The ordering user's ID
+ * @property-read array $items Array of {product_id, quantity}
+ * @property-read Money $total Pre-calculated order total
+ */
+readonly class CreateOrderData
+```
+
+### Controllers
+
+```php
+/**
+ * Store a new order.
+ *
+ * Delegates to CreateOrder action.
+ * Returns the created order wrapped in OrderResource.
+ */
+public function store(StoreOrderRequest $request, CreateOrder $action)
+```
+
+### Exceptions
+
+```php
+/**
+ * Thrown when a wallet charge exceeds available balance.
+ *
+ * Invariant: wallet.balance >= requested amount
+ */
+class InsufficientBalanceException extends DomainException
+```
+
+---
+
+## 8. FORBIDDEN PATTERNS
+
+- ❌ Restating code line-by-line
+- ❌ Explaining internal implementation
+- ❌ TODO comments in PHPDoc
+- ❌ Commented-out code
+- ❌ Redundant type annotations (when PHP types exist)
+- ❌ Generic `@throws \Exception`
+- ❌ Outdated documentation
+
+---
+
+## 9. KEEP PHPDOC IN SYNC
+
+PHPDoc MUST be updated when:
+- Method signature changes
+- Behavior changes
+- Exceptions change
+
+**PHPDoc that lies is worse than no PHPDoc.**
+
+---
+
+## GOLDEN RULE
+
+If AI-generated code:
+- Lacks PHPDoc on public classes/methods
+- Has undocumented exceptions
+- Has PHPDoc that doesn't match code
+- Over-documents obvious things
+
+**THAT CODE IS INVALID.**
+
+---
+
+## QUICK REFERENCE
+
+```
+Class PHPDoc    → Purpose, intent, role
+Method PHPDoc   → What it does, business meaning
+@param          → Semantic meaning (not type repetition)
+@return         → What the return represents
+@throws         → ALL possible domain exceptions
+```
+
+Code tells *how*. PHPDoc tells *why*.

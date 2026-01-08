@@ -1,0 +1,223 @@
+---
+globs:
+  - app/Actions/**
+  - "**/Wallet*"
+  - "**/Credit*"
+  - "**/Balance*"
+  - "**/Counter*"
+---
+
+# Database Transaction Rules
+
+> Applied when working with Actions or financial/stateful operations.
+
+---
+
+## CORE PRINCIPLE
+
+If an operation involves MORE THAN ONE database query to fulfill a single intent,
+it MUST be wrapped in `DB::transaction()`.
+
+---
+
+## 1. WHEN TRANSACTIONS ARE REQUIRED
+
+A transaction is **MANDATORY** when:
+
+| Scenario | Example |
+|----------|---------|
+| Read affects write | Check balance → Deduct balance |
+| Multiple writes | Create order → Update inventory → Log event |
+| Wallets/Credits | Any balance change |
+| Counters/Quotas | Increment/decrement operations |
+| State machines | Status transitions |
+
+---
+
+## 2. TRANSACTION PLACEMENT
+
+Transactions belong in **Actions**, NEVER in Controllers.
+
+```php
+// ✅ Correct — Transaction in Action
+class ChargeWallet
+{
+    public function execute(ChargeWalletData $data): Transaction
+    {
+        return DB::transaction(function () use ($data) {
+            $wallet = Wallet::where('user_id', $data->userId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($wallet->balance < $data->amount) {
+                throw new InsufficientBalanceException($wallet, $data->amount);
+            }
+
+            $wallet->decrement('balance', $data->amount);
+
+            return Transaction::create([
+                'wallet_id' => $wallet->id,
+                'amount' => -$data->amount,
+                'type' => 'charge',
+            ]);
+        });
+    }
+}
+
+// ❌ FORBIDDEN — Transaction in Controller
+class WalletController extends Controller
+{
+    public function charge(ChargeWalletRequest $request)
+    {
+        DB::beginTransaction(); // NEVER do this
+        // ...
+    }
+}
+```
+
+---
+
+## 3. LOCKING (CRITICAL FOR FINANCIAL DATA)
+
+Use `lockForUpdate()` for:
+- Wallets
+- Credits
+- Counters
+- Rate limits
+- Any row that will be read then modified
+
+```php
+// ✅ Correct — Lock before read-modify-write
+DB::transaction(function () use ($userId, $amount) {
+    $wallet = Wallet::where('user_id', $userId)
+        ->lockForUpdate()  // SELECT ... FOR UPDATE
+        ->firstOrFail();
+
+    $wallet->decrement('balance', $amount);
+});
+
+// ❌ DANGEROUS — No lock = race condition
+DB::transaction(function () use ($userId, $amount) {
+    $wallet = Wallet::where('user_id', $userId)->firstOrFail();
+    $wallet->decrement('balance', $amount);
+});
+```
+
+---
+
+## 4. SIDE EFFECTS AFTER COMMIT
+
+External side effects MUST happen AFTER the transaction commits.
+
+```php
+// ✅ Correct — Side effects after commit
+DB::transaction(function () use ($data) {
+    $order = Order::create([...]);
+    $this->inventory->reserve($data->items);
+
+    return $order;
+});
+
+// Dispatch AFTER transaction succeeds
+DB::afterCommit(fn () => OrderCreatedJob::dispatch($order));
+
+// ❌ FORBIDDEN — Side effects inside transaction
+DB::transaction(function () use ($data) {
+    $order = Order::create([...]);
+    
+    // These will execute even if transaction rolls back!
+    Mail::send(...);           // ❌
+    Http::post('/webhook', ...); // ❌
+    SomeJob::dispatch(...);     // ❌
+});
+```
+
+### What MUST NOT be inside DB::transaction()
+
+- API calls
+- Webhooks
+- Emails
+- Queue dispatches
+- Payment gateway calls
+
+---
+
+## 5. IDEMPOTENCY (RECOMMENDED)
+
+For retry-safe operations:
+
+```php
+class CreateOrder
+{
+    public function execute(CreateOrderData $data): Order
+    {
+        return DB::transaction(function () use ($data) {
+            // Idempotency guard
+            $existing = Order::where('idempotency_key', $data->idempotencyKey)
+                ->first();
+
+            if ($existing) {
+                return $existing;
+            }
+
+            return Order::create([
+                'idempotency_key' => $data->idempotencyKey,
+                // ...
+            ]);
+        });
+    }
+}
+```
+
+---
+
+## 6. TRANSACTION STYLE
+
+```php
+// ✅ PREFERRED — Closure style (auto commit/rollback)
+DB::transaction(function () {
+    // All queries here
+});
+
+// ⚠️ AVOID — Manual style (error-prone)
+DB::beginTransaction();
+try {
+    // ...
+    DB::commit();
+} catch (\Exception $e) {
+    DB::rollBack();
+    throw $e;
+}
+```
+
+---
+
+## 7. ATOMICITY RULES
+
+Inside `DB::transaction()`:
+- ALL queries succeed → COMMIT
+- ANY exception → ROLLBACK (automatic)
+
+Never manually call `commit()` or `rollBack()` inside the closure.
+
+---
+
+## FORBIDDEN PATTERNS
+
+- ❌ `DB::beginTransaction()` without try/catch
+- ❌ Multiple saves outside `DB::transaction()`
+- ❌ Transactions in Controllers
+- ❌ External API calls inside transactions
+- ❌ Read-modify-write without `lockForUpdate()`
+
+---
+
+## GOLDEN RULE
+
+If AI-generated code:
+- Performs multiple queries for one intent without `DB::transaction()`
+- Modifies wallet/credit/counter without locking
+- Places transaction logic in Controllers
+- Has side effects inside transactions
+
+**THAT CODE IS INVALID.**
